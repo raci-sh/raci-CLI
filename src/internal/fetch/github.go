@@ -86,11 +86,13 @@ func ParseSource(s string) (Source, error) {
 const DefaultMaxBytes = 64 << 20
 
 // GitHub fetches github:// sources through the GitHub REST API tarball
-// endpoint, resolving @ref as a tag (refs/tags/<ref>). The zero value fetches from api.github.com without a token.
+// endpoint, resolving @ref as a tag (refs/tags/<ref>). The zero value fetches
+// from api.github.com without a token. The package reads no environment: a
+// caller that wants authentication sets Token.
 type GitHub struct {
 	BaseURL  string       // default https://api.github.com
 	Client   *http.Client // default: a client with a 60s timeout
-	Token    string       // sent as a bearer token when set
+	Token    string       // sent as a bearer token when set; never read from the environment here
 	MaxBytes int64        // bounds the whole tarball; default DefaultMaxBytes
 }
 
@@ -148,7 +150,7 @@ func (g *GitHub) download(ctx context.Context, src Source) (io.ReadCloser, error
 		_ = resp.Body.Close()
 		err := fmt.Errorf("fetch: %s/%s@%s: HTTP %d", src.Owner, src.Repo, src.Ref, resp.StatusCode)
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-			err = fmt.Errorf("%w (rate-limited or private: set GITHUB_TOKEN)", err)
+			err = fmt.Errorf("%w (rate-limited or private: a GitHub token is needed)", err)
 		}
 		return nil, err
 	}
@@ -179,16 +181,16 @@ func untar(r io.Reader, dir string, limit int64) ([]Entry, error) {
 		if h.Typeflag == tar.TypeXGlobalHeader {
 			continue
 		}
-		for _, seg := range strings.Split(h.Name, "/") {
-			if seg == ".." || seg == "." || strings.Contains(seg, "\\") {
-				return nil, fmt.Errorf("unsafe entry name %q", h.Name)
-			}
+		if !safeName(h.Name) {
+			return nil, fmt.Errorf("unsafe entry name %q", h.Name)
 		}
-		_, name, _ := strings.Cut(h.Name, "/") // drop the top-level directory
-		name = strings.TrimSuffix(name, "/")
+		_, name, _ := strings.Cut(strings.TrimSuffix(h.Name, "/"), "/") // drop the top-level directory
 		if name == dir {
 			if h.Typeflag != tar.TypeDir {
 				return nil, fmt.Errorf("%s is not a directory", dir)
+			}
+			if found {
+				return nil, fmt.Errorf("duplicate entry %q", h.Name)
 			}
 			found = true
 			continue
@@ -221,6 +223,18 @@ func untar(r io.Reader, dir string, limit int64) ([]Entry, error) {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	return entries, nil
+}
+
+// safeName reports whether a tar entry name is a plain relative path: not
+// absolute, no empty, "." or ".." segment and no backslash. One trailing '/',
+// as directory entries carry, is allowed.
+func safeName(name string) bool {
+	for _, seg := range strings.Split(strings.TrimSuffix(name, "/"), "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "\\") {
+			return false
+		}
+	}
+	return true
 }
 
 // limitReader fails with errLimit once more than n bytes have been read,

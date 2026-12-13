@@ -201,9 +201,30 @@ func TestFetchFailsOnBadSource(t *testing.T) {
 }
 
 func TestFetchFailsOnUnsafeEntryName(t *testing.T) {
-	g, _ := serve(t, http.StatusOK, tarball(t, tarEntry{name: "top/rules/../../x.json", typeflag: tar.TypeReg, body: `{}`}))
-	if _, err := g.Fetch(context.Background(), specSource); err == nil {
-		t.Error("want an error for an entry name with ..")
+	for _, e := range []tarEntry{
+		{name: "top/rules/../../x.json", typeflag: tar.TypeReg, body: `{}`},
+		{name: "top/rules/./x.json", typeflag: tar.TypeReg, body: `{}`},
+		{name: "top/rules//x.json", typeflag: tar.TypeReg, body: `{}`},
+		{name: "/top/rules/x.json", typeflag: tar.TypeReg, body: `{}`},
+		{name: "top//rules/x.json", typeflag: tar.TypeReg, body: `{}`},
+		{name: `top/rules/a\x.json`, typeflag: tar.TypeReg, body: `{}`},
+		{name: "top/rules/d//", typeflag: tar.TypeDir}, // only one trailing slash is allowed
+	} {
+		g, _ := serve(t, http.StatusOK, tarball(t, e))
+		if _, err := g.Fetch(context.Background(), specSource); err == nil || !strings.Contains(err.Error(), "unsafe entry name") {
+			t.Errorf("entry %q: err = %v, want an unsafe entry name error", e.name, err)
+		}
+	}
+}
+
+func TestFetchFailsOnDuplicateSourceDirectory(t *testing.T) {
+	g, _ := serve(t, http.StatusOK, tarball(t,
+		tarEntry{name: "top/rules/", typeflag: tar.TypeDir},
+		tarEntry{name: "top/rules/", typeflag: tar.TypeDir},
+		tarEntry{name: "top/rules/realm.json", typeflag: tar.TypeReg, body: `{}`},
+	))
+	if _, err := g.Fetch(context.Background(), specSource); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Errorf("err = %v, want a duplicate entry error", err)
 	}
 }
 
@@ -247,8 +268,13 @@ func TestFetchFailsWhenPathIsNotADirectory(t *testing.T) {
 func TestFetchRateLimitMentionsToken(t *testing.T) {
 	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
 		g, _ := serve(t, status, nil)
-		if _, err := g.Fetch(context.Background(), specSource); err == nil || !strings.Contains(err.Error(), "GITHUB_TOKEN") {
-			t.Errorf("HTTP %d: err = %v, want a hint about GITHUB_TOKEN", status, err)
+		_, err := g.Fetch(context.Background(), specSource)
+		if err == nil || !strings.Contains(err.Error(), "a GitHub token is needed") {
+			t.Errorf("HTTP %d: err = %v, want a hint that a token is needed", status, err)
+		}
+		// The package reads no environment, so it must not tell the user to set one.
+		if err != nil && strings.Contains(err.Error(), "GITHUB_TOKEN") {
+			t.Errorf("HTTP %d: err = %v names GITHUB_TOKEN, which this package never reads", status, err)
 		}
 	}
 }
