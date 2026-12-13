@@ -21,7 +21,8 @@ import (
 // Kind is the type of a fetched entry.
 type Kind int
 
-// The entry kinds a fetch returns. Any other entry type fails the fetch.
+// The entry kinds a fetch returns. Any other entry type under the source path
+// fails the fetch; entries elsewhere in the repository are not inspected.
 const (
 	Regular Kind = iota
 	Symlink
@@ -165,14 +166,21 @@ func untar(r io.Reader, dir string, limit int64) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	tr := tar.NewReader(&limitReader{r: gz, n: limit})
+	stream := &limitReader{r: gz, n: limit}
+	tr := tar.NewReader(stream)
 	prefix := dir + "/"
 	var entries []Entry
 	seen := map[string]bool{}
-	found := false
+	found := false   // the source directory or something under it was seen
+	dirSeen := false // the source directory's own header was seen
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
+			// Read the rest of the stream through the same limit, so the gzip
+			// checksum is verified and trailing data still counts toward it.
+			if _, err := io.Copy(io.Discard, stream); err != nil {
+				return nil, err
+			}
 			break
 		}
 		if err != nil {
@@ -189,10 +197,10 @@ func untar(r io.Reader, dir string, limit int64) ([]Entry, error) {
 			if h.Typeflag != tar.TypeDir {
 				return nil, fmt.Errorf("%s is not a directory", dir)
 			}
-			if found {
+			if dirSeen {
 				return nil, fmt.Errorf("duplicate entry %q", h.Name)
 			}
-			found = true
+			dirSeen, found = true, true
 			continue
 		}
 		rel, ok := strings.CutPrefix(name, prefix)

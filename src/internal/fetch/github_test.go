@@ -278,3 +278,59 @@ func TestFetchRateLimitMentionsToken(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchAcceptsSourceDirectoryHeaderAfterItsFiles(t *testing.T) {
+	g, _ := serve(t, http.StatusOK, tarball(t,
+		tarEntry{name: "top/rules/realm.json", typeflag: tar.TypeReg, body: `{}`},
+		tarEntry{name: "top/rules/", typeflag: tar.TypeDir},
+	))
+	got, err := g.Fetch(context.Background(), specSource)
+	if err != nil || len(got) != 1 || got[0].Path != "realm.json" {
+		t.Errorf("got %v, %v; want realm.json only", got, err)
+	}
+}
+
+func TestFetchIgnoresOtherEntryTypesOutsideThePath(t *testing.T) {
+	g, _ := serve(t, http.StatusOK, tarball(t,
+		tarEntry{name: "top/rules/realm.json", typeflag: tar.TypeReg, body: `{}`},
+		tarEntry{name: "top/other/hard.json", typeflag: tar.TypeLink, linkname: "top/rules/realm.json"},
+	))
+	if _, err := g.Fetch(context.Background(), specSource); err != nil {
+		t.Errorf("err = %v, want entries outside the source path to be ignored", err)
+	}
+}
+
+func TestFetchFailsOnCorruptGzipTrailer(t *testing.T) {
+	body := tarball(t, tarEntry{name: "top/rules/realm.json", typeflag: tar.TypeReg, body: `{}`})
+	body[len(body)-8] ^= 0xff // the CRC-32 of the gzip trailer
+	g, _ := serve(t, http.StatusOK, body)
+	if _, err := g.Fetch(context.Background(), specSource); err == nil {
+		t.Error("want an error for a gzip stream whose checksum does not match")
+	}
+}
+
+func TestFetchEnforcesSizeLimitAfterTarEnd(t *testing.T) {
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	if err := tw.WriteHeader(&tar.Header{Name: "top/rules/realm.json", Typeflag: tar.TypeReg, Mode: 0o644, Size: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	_, _ = gz.Write(tarBuf.Bytes())
+	_, _ = gz.Write(make([]byte, 1<<16)) // trailing data after the end-of-archive blocks
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := serve(t, http.StatusOK, buf.Bytes())
+	g.MaxBytes = 8 << 10
+	if _, err := g.Fetch(context.Background(), specSource); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Errorf("err = %v, want a size limit error", err)
+	}
+}
