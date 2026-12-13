@@ -382,3 +382,15 @@ func TestFetchFailsOnTrailingSlashOnANonDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchFailsWhenAnAncestorOfANestedPathIsNotADirectory(t *testing.T) {
+	for _, e := range []tarEntry{
+		{name: "top/rules", typeflag: tar.TypeSymlink, linkname: "elsewhere"},
+		{name: "top/rules", typeflag: tar.TypeReg, body: "x"},
+	} {
+		g, _ := serve(t, http.StatusOK, tarball(t, e, tarEntry{name: "top/rules/core/x.json", typeflag: tar.TypeReg, body: `{}`}))
+		if _, err := g.Fetch(context.Background(), "github://raci-sh/raci-spec@v1.0.5/rules/core"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+			t.Errorf("ancestor as type %q: err = %v, want a not a directory error", e.typeflag, err)
+		}
+	}
+}

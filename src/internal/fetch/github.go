@@ -204,6 +204,10 @@ func untar(r io.Reader, dir string, limit int64) ([]Entry, error) {
 			dirSeen, found = true, true
 			continue
 		}
+		if strings.HasPrefix(prefix, name+"/") && h.Typeflag != tar.TypeDir {
+			// An ancestor of a nested source path, such as rules for rules/core.
+			return nil, fmt.Errorf("%s is not a directory", name)
+		}
 		rel, ok := strings.CutPrefix(name, prefix)
 		if !ok {
 			continue
