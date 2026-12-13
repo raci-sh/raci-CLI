@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -189,7 +190,7 @@ func untar(r io.Reader, dir string, limit int64) ([]Entry, error) {
 		if h.Typeflag == tar.TypeXGlobalHeader {
 			continue
 		}
-		if !safeName(h.Name) {
+		if !safeName(h.Name, h.Typeflag == tar.TypeDir) {
 			return nil, fmt.Errorf("unsafe entry name %q", h.Name)
 		}
 		_, name, _ := strings.Cut(strings.TrimSuffix(h.Name, "/"), "/") // drop the top-level directory
@@ -234,10 +235,13 @@ func untar(r io.Reader, dir string, limit int64) ([]Entry, error) {
 }
 
 // safeName reports whether a tar entry name is a plain relative path: not
-// absolute, no empty, "." or ".." segment and no backslash. One trailing '/',
-// as directory entries carry, is allowed.
-func safeName(name string) bool {
-	for _, seg := range strings.Split(strings.TrimSuffix(name, "/"), "/") {
+// absolute, no empty, "." or ".." segment and no backslash. A directory entry
+// may end in one '/'; any other entry may not, or its name would be altered.
+func safeName(name string, isDir bool) bool {
+	if isDir {
+		name = strings.TrimSuffix(name, "/")
+	}
+	for _, seg := range strings.Split(name, "/") {
 		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "\\") {
 			return false
 		}
@@ -256,7 +260,9 @@ func (l *limitReader) Read(p []byte) (int, error) {
 	if l.n < 0 {
 		return 0, errLimit
 	}
-	if int64(len(p)) > l.n+1 {
+	// Allow one byte past the limit, so going over it is detected rather than
+	// mistaken for EOF; at math.MaxInt64 there is no room for it, nor any need.
+	if l.n < math.MaxInt64 && int64(len(p)) > l.n+1 {
 		p = p[:l.n+1]
 	}
 	n, err := l.r.Read(p)

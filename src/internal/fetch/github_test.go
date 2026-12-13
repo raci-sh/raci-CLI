@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -332,5 +334,51 @@ func TestFetchEnforcesSizeLimitAfterTarEnd(t *testing.T) {
 	g.MaxBytes = 8 << 10
 	if _, err := g.Fetch(context.Background(), specSource); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Errorf("err = %v, want a size limit error", err)
+	}
+}
+
+func TestFetchAcceptsMaximumSizeLimit(t *testing.T) {
+	g, _ := serve(t, http.StatusOK, tarball(t, tarEntry{name: "top/rules/realm.json", typeflag: tar.TypeReg, body: `{}`}))
+	g.MaxBytes = math.MaxInt64
+	if _, err := g.Fetch(context.Background(), specSource); err != nil {
+		t.Errorf("err = %v, want the fetch to succeed", err)
+	}
+}
+
+// rawTarball builds a one-entry tarball by hand, so the header can hold what
+// archive/tar's writer refuses, such as a regular file whose name ends in '/'.
+func rawTarball(t *testing.T, name string, typeflag byte) []byte {
+	t.Helper()
+	h := make([]byte, 512)
+	copy(h[0:100], name)
+	copy(h[100:108], "0000644\x00")
+	copy(h[108:116], "0000000\x00")
+	copy(h[116:124], "0000000\x00")
+	copy(h[124:136], "00000000000\x00")
+	copy(h[136:148], "00000000000\x00")
+	h[156] = typeflag
+	copy(h[257:265], "ustar\x0000")
+	copy(h[148:156], "        ")
+	sum := 0
+	for _, b := range h {
+		sum += int(b)
+	}
+	copy(h[148:156], fmt.Sprintf("%06o\x00 ", sum))
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	_, _ = gz.Write(h)
+	_, _ = gz.Write(make([]byte, 1024))
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestFetchFailsOnTrailingSlashOnANonDirectory(t *testing.T) {
+	for _, typeflag := range []byte{tar.TypeReg, tar.TypeSymlink} {
+		g, _ := serve(t, http.StatusOK, rawTarball(t, "top/rules/x.json/", typeflag))
+		if _, err := g.Fetch(context.Background(), specSource); err == nil || !strings.Contains(err.Error(), "unsafe entry name") {
+			t.Errorf("type %q: err = %v, want an unsafe entry name error", typeflag, err)
+		}
 	}
 }
